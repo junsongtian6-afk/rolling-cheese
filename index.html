@@ -75,6 +75,7 @@
   #back{position:absolute;z-index:6;left:calc(env(safe-area-inset-left,0px) + 12px);bottom:calc(env(safe-area-inset-bottom,0px) + 12px);
     min-height:44px;padding:0 14px;border:2px solid #fff;border-radius:12px;background:rgba(0,0,0,.5);color:#fff;font:inherit;font-size:14px;font-weight:700;cursor:pointer}
   #menu label{display:flex;align-items:center;justify-content:center;gap:10px;min-height:44px;font-size:16px;font-weight:700;cursor:pointer}
+  #menu select{width:min(80vw,300px);min-height:48px;border-radius:12px;border:2px solid #fff;background:#fff;color:#1d2b1d;padding:0 10px;font:inherit;font-size:16px;font-weight:700}
   #menu #items{width:24px;min-height:24px;height:24px;margin:0;accent-color:var(--result-accent)}
   #item{position:absolute;z-index:6;right:calc(env(safe-area-inset-right,0px) + 14px);bottom:calc(env(safe-area-inset-bottom,0px) + 70px);
     width:92px;height:92px;border-radius:50%;border:4px solid #fff;background:var(--result-accent);color:var(--result-accent-fg);
@@ -92,8 +93,9 @@
   <div id="count" class="hidden"></div><div id="banner" class="hidden"></div>
   <div id="menu">
     <h1>転がりチーズ</h1>
-    <p>同じ合言葉を入れた2人が、左右の画面（左が1P・右が2P）で逃げた距離を競います。</p>
+    <p>同じ合言葉を入れた2人が、左右の画面（左が1P・右が2P）で競います。サバイバルは逃げた距離、レースは600mのゴールの速さです。</p>
     <input id="pw" type="text" maxlength="32" placeholder="合言葉（パスワード）" autocomplete="off" autocapitalize="off">
+    <select id="rule" aria-label="ルール"><option value="survival">サバイバル（逃げた距離を競う）</option><option value="race">レース（追っ手なし・600mでゴール）</option></select>
     <label><input id="items" type="checkbox" checked>アイテムあり（対戦用）</label>
     <button id="join" type="button" class="primary">入室して対戦</button>
     <button id="cpu" type="button" class="primary">CPUと対戦</button>
@@ -122,7 +124,9 @@
       <h2>アイテム（対戦のみ）</h2>
       <p>金色の箱を取ると、アイテムを1つ持てます。右下の丸いボタン（PC はスペースキー）で使います。ダッシュ：4秒間速くなる。ネバネバ：相手が3秒間遅くなる。めまい：相手の左右の操作が3秒間反対になる。アイテムのオン・オフはメニューで選びます。オンライン対戦では1Pの設定が使われます。</p>
       <h2>対戦</h2>
-      <p>同じ合言葉で入室した2人が同時にスタートします。左が1P、右が2Pの画面です。2人とも捕まったら、遠くまで逃げた方の勝ちです。</p>
+      <p>同じ合言葉で入室した2人が同時にスタートします。左が1P、右が2Pの画面です。サバイバルは、2人とも捕まったら遠くまで逃げた方の勝ちです。</p>
+      <h2>レース（対戦・CPU対戦）</h2>
+      <p>追っ手はいません。岩や茂みをよけながら、600m先のゴールに先に着いた方の勝ちです。オンライン対戦では1Pのルール設定が使われます。</p>
     </div>
   </dialog>
 </div>
@@ -139,6 +143,7 @@
   const frac = x => x - Math.floor(x);
   const smooth = t => t * t * (3 - 2 * t);
   const TAU = Math.PI * 2;
+  const RACE_GOAL = 600;
 
   // ---------- 定数 ----------
   const SLOPE = 0.9;
@@ -290,6 +295,7 @@
   let game = 'ready';
   let S0 = 0;
   let overT = 0;
+  let raceGoal = 0, raceT = 0;
   let activeN = 0, seedNext = 1;
   let shownDist = -1;
   let maxDist = 0;
@@ -495,6 +501,37 @@
     cheeseSpin.add(m);
   }
   scene.add(cheeseGroup);
+
+  // ---------- ゴールゲート（レース用） ----------
+  const goalGroup = new THREE.Group();
+  goalGroup.visible = false;
+  {
+    const c = document.createElement('canvas'); c.width = 1024; c.height = 192;
+    const g = c.getContext('2d');
+    for (let i = 0; i < 32; i++){
+      g.fillStyle = i % 2 ? '#1d2b1d' : '#ffffff'; g.fillRect(i * 32, 0, 32, 32);
+      g.fillStyle = i % 2 ? '#ffffff' : '#1d2b1d'; g.fillRect(i * 32, 160, 32, 32);
+    }
+    g.fillStyle = '#ffd23f'; g.fillRect(0, 32, 1024, 128);
+    g.fillStyle = '#1d2b1d';
+    g.font = `800 110px ${getComputedStyle(document.body).fontFamily}`;
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('GOAL', 512, 100);
+    const tex = new THREE.CanvasTexture(c);
+    tex.encoding = THREE.sRGBEncoding;
+    const GW = HALF_W + 0.3;
+    const banner = new THREE.Mesh(new THREE.PlaneGeometry(GW * 2, 2.4), new THREE.MeshBasicMaterial({ map:tex, side:THREE.DoubleSide }));
+    banner.position.y = 4.4;
+    goalGroup.add(banner);
+    const postMat = new THREE.MeshStandardMaterial({ color:lin('#c93a3a'), roughness:0.6 });
+    for (const sx of [-1, 1]){
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 8, 12), postMat);
+      post.position.set(sx * GW, 2.5, 0);
+      post.castShadow = true;
+      goalGroup.add(post);
+    }
+    scene.add(goalGroup);
+  }
 
   // ---------- チーズの軌跡 ----------
   const trail = [];
@@ -1113,6 +1150,10 @@
       if (fx.slow > 0 && c.v > 5.5) c.v = Math.max(5.5, c.v - 9 * dt);
       if (cheeseHeight() < 0.5 && inBush(c.x, c.s)) c.v = Math.max(Math.min(c.v, 0), c.v - BUSH_DRAG * dt);
     }
+    else if (game === 'finished'){
+      c.v = Math.max(0, c.v - 4 * dt);
+      c.vx -= c.vx * Math.min(1, 3 * dt);
+    }
     c.s += c.v * dt;
     c.x += c.vx * dt;
     if (game === 'playing') cheeseObstacles(c);
@@ -1282,7 +1323,13 @@
     updateObstacles();
     updateItems();
     if (remote) remoteCheese(dt); else updateCheese(dt);
-    if (game === 'playing'){
+    if (game === 'playing') raceT += dt;
+    if (game === 'playing' && raceGoal && !remote && cheese.s >= raceGoal){
+      game = 'finished'; overT = 0;
+      for (const o of chasers) o.state = 'idle';
+      api.onFinish(raceT);
+    }
+    if (game === 'playing' && !raceGoal){
       const n = Math.min(CH_MAX, CH_START + Math.floor(cheese.s / CH_ADD_EVERY));
       while (activeN < n){
         const c = chasers[activeN++];
@@ -1347,6 +1394,7 @@
     updateFence();
     drawObstacles();
     drawItems();
+    if (raceGoal) rel(goalGroup.position, raceGoal, 0, ground(0, raceGoal));
 
     rel(cheeseGroup.position, cheese.s, cheese.x, cheese.y);
     if (!cheese.held){
@@ -1435,15 +1483,16 @@
   function applyEffect(k){ if (game === 'playing' && (k === 'slow' || k === 'rev')) fx[k] = FX_TIME[k]; }
 
   // ---------- 外から使う口 ----------
-  const api = { getInput:() => ({ x:0, y:0 }), onCaught(){}, onOver(){}, onAttack(){}, target:null };
+  const api = { getInput:() => ({ x:0, y:0 }), onCaught(){}, onOver(){}, onAttack(){}, onFinish(){}, target:null };
   let acc = 0;
-  function reset(seed, withItems){
+  function reset(seed, withItems, goal){
     resetItems(withItems);
+    raceGoal = goal | 0; raceT = 0; goalGroup.visible = raceGoal > 0;
     seedNext = seed;
     Object.assign(cheese, { s:0, x:0, y:ground(0, 0) + CHEESE_R, v:0, vx:0, vy:0, rot:0, tilt:0, tiltV:0, grounded:true, held:null, hand:0, seen:false });
     S0 = 0; maxDist = 0; camX = 0; zoom = 0; trail.length = 0; trailK = 0; overT = 0; acc = 0; shownDist = -1;
-    activeN = CH_START;
-    chasers.forEach((c, i) => { resetChaser(c, i, true); c.active = i < CH_START; });
+    activeN = raceGoal ? 0 : CH_START;
+    chasers.forEach((c, i) => { resetChaser(c, i, true); c.active = i < activeN; });
     for (const ch of chunks) ch.k = null;
     clearObstacles();
     api.target = null;
@@ -1471,9 +1520,13 @@
     if (game === 'ready') return;
     acc += dt * (game === 'playing' ? 1 : SLOW_SCALE);
     while (acc >= STEP){ step(STEP); acc -= STEP; }
-    if (game === 'caught'){
+    if (game === 'caught' || game === 'finished'){
       overT += dt;
-      if (overT >= OVER_DELAY){ game = 'over'; api.onOver(Math.floor(maxDist)); }
+      if (overT >= OVER_DELAY){
+        const fin = game === 'finished';
+        game = 'over';
+        if (!fin) api.onOver(Math.floor(maxDist));
+      }
     }
   }
   function setAspect(a){
@@ -1488,7 +1541,7 @@
     renderer.render(scene, camera);
   }
   return { hooks:api, cheese, obstacles, get chasers(){ return chasers.slice(0, activeN); }, items:boxes, fx, useItem, applyEffect, get item(){ return held; }, reset, start(){ game = 'playing'; }, freeze, tick, draw, setAspect, render,
-    get game(){ return game; }, get dist(){ return Math.floor(maxDist); } };
+    get game(){ return game; }, get dist(){ return Math.floor(maxDist); }, get raceTime(){ return raceT; } };
 }
 
   const stick = { x:0, y:0 };
@@ -1573,6 +1626,7 @@
   const r2 = v => Math.round(v * 100) / 100;
   let joinId = 0;
   let net = null, round = 0, oppPeer = null, myOver = false, oppOver = false, oppLeft = false;
+  let race = false, myTime = null, oppTime = null, raceTimer = 0, myStr = '', oppStr = '';
   let myDist = 0, oppDist = 0, myAg = 0, lastLabel = '', lastSend = 0, cdTimer = 0, shownL = '', shownR = '', shownS = '';
   const setMsg = t => { $('msg').textContent = t; };
   const pres = o => { if (net) net.presence(o).catch(() => {}); };
@@ -1603,10 +1657,12 @@
       if (s !== shownS){ shownS = s; $('hud').textContent = s; }
       return;
     }
-    const dm = myOver ? myDist : mine.dist, dopp = oppOver ? oppDist : opp.dist;
+    const rs = (t, d) => t !== null ? `GOAL ${t.toFixed(2)}秒` : `${Math.min(d, RACE_GOAL)} / ${RACE_GOAL} m`;
+    const dm = race ? rs(myTime, mine.dist) : `${myOver ? myDist : mine.dist} m`;
+    const dopp = race ? rs(oppTime, opp.dist) : `${oppOver ? oppDist : opp.dist} m`;
     const d1 = role === 0 ? dm : dopp, d2 = role === 0 ? dopp : dm;
     const tag = i => (mode === 'cpu' && i === 1 ? 'CPU' : `${i + 1}P`) + (role === i ? '（あなた）' : '');
-    const l = `${tag(0)} ${d1} m`, r = `${tag(1)} ${d2} m`;
+    const l = `${tag(0)} ${d1}`, r = `${tag(1)} ${d2}`;
     if (l !== shownL){ shownL = l; $('hudL').textContent = l; }
     if (r !== shownR){ shownR = r; $('hudR').textContent = r; }
   }
@@ -1637,7 +1693,7 @@
   function backToMenu(){
     leaveRoom();
     clearInterval(cdTimer);
-    online = false; mode = phase = 'menu';
+    online = false; mode = phase = 'menu'; race = false; clearTimeout(raceTimer);
     myOver = oppOver = oppLeft = false;
     endJoy(); dlg.close(); hideBanner();
     $('count').classList.add('hidden');
@@ -1706,7 +1762,7 @@
   // ひとりで練習
   function startSolo(){
     leaveRoom(); clearInterval(cdTimer); $('count').classList.add('hidden'); $('back').classList.remove('hidden');
-    online = false; phase = 'solo'; mode = 'solo';
+    online = false; phase = 'solo'; mode = 'solo'; race = false;
     $('menu').classList.add('hidden'); hideBanner();
     dlg.close();
     mine.reset(1 + Math.floor(Math.random() * 1e6));
@@ -1715,25 +1771,27 @@
   }
 
   // 対戦：1Pが開始を決め、2Pは1Pの合図（回数と地形の種）を見て始める
-  function beginRound(rd, sd, it){
+  function beginRound(rd, sd, it, rc){
     resetItemUI();
+    race = !!rc; myTime = oppTime = null; clearTimeout(raceTimer);
     $('back').classList.remove('hidden');
     round = rd; online = true; mode = 'net'; opp = oppNet; phase = 'count';
     myOver = oppOver = oppLeft = false; myDist = oppDist = 0; myAg = 0; shownL = shownR = '';
     endJoy();
     $('menu').classList.add('hidden'); hideBanner(); dlg.close();
-    mine.reset(sd, it); opp.reset(sd, it);
-    showBanner(it ? 'アイテムあり' : 'アイテムなし');
-    setTimeout(() => { if ($('banner').textContent.startsWith('アイテム')) hideBanner(); }, 2800);
+    const goal = race ? RACE_GOAL : 0;
+    mine.reset(sd, it, goal); opp.reset(sd, it, goal);
+    showBanner((race ? `レース ${RACE_GOAL}m・追っ手なし／` : '') + (it ? 'アイテムあり' : 'アイテムなし'));
+    setTimeout(() => { if (/アイテム/.test($('banner').textContent) && phase !== 'done') hideBanner(); }, 2800);
     resize();
-    pres({ rd, st:'p', d:0, ag:null, s:null, atk:null });
+    pres({ rd, st:'p', d:0, ag:null, s:null, atk:null, t:null });
     countdown(() => { mine.start(); opp.start(); phase = 'play'; });
   }
   function startRound(rd, sd, otherPeer){
     oppPeer = otherPeer;
-    const it = $('items').checked;
-    pres({ rd, sd, it });
-    beginRound(rd, sd, it);
+    const it = $('items').checked, rc = $('rule').value === 'race';
+    pres({ rd, sd, it, rc, st:'p', t:null });
+    beginRound(rd, sd, it, rc);
   }
 
   function sendState(now){
@@ -1751,9 +1809,35 @@
     let verdict = myDist > oppDist ? '勝ち！' : myDist < oppDist ? '負け…' : '引き分け';
     if (oppLeft) verdict = '相手が退出しました';
     lastLabel = verdict;
+    myStr = `${myDist} m`; oppStr = `${oppDist} m`;
     $('dist').textContent = verdict;
     dlg.querySelector('.result-best').textContent = `あなた ${myDist} m ／ 相手 ${oppDist} m`;
     if (!dlg.open) dlg.showModal();
+  }
+
+  // レース：ゴールの速さで勝ち負けを決める
+  function finishRace(){
+    if (phase === 'done') return;
+    clearTimeout(raceTimer);
+    phase = 'done'; hideBanner();
+    let verdict;
+    if (myTime !== null && oppTime !== null) verdict = myTime < oppTime ? '勝ち！' : myTime > oppTime ? '負け…' : '引き分け';
+    else verdict = myTime !== null ? '勝ち！' : '負け…';
+    if (oppLeft && myTime !== null && oppTime === null) verdict = '相手が退出しました';
+    const f = t => t.toFixed(2) + '秒';
+    myStr = myTime !== null ? f(myTime) : `${Math.min(mine.dist, RACE_GOAL)} m地点`;
+    oppStr = oppTime !== null ? f(oppTime) : `${Math.min(opp.dist, RACE_GOAL)} m地点`;
+    lastLabel = verdict;
+    $('dist').textContent = verdict;
+    dlg.querySelector('.result-best').textContent = `あなた ${myStr} ／ 相手 ${oppStr}`;
+    if (mode === 'cpu') cpu.freeze();
+    setTimeout(() => { if (phase === 'done' && !dlg.open) dlg.showModal(); }, myTime !== null ? 1600 : 900);
+  }
+  function oppFinished(t){
+    if (oppTime !== null) return;
+    oppTime = t; oppOver = true;
+    if (myTime === null){ mine.freeze(); endJoy(); }
+    finishRace();
   }
 
   function handle(peers){
@@ -1772,20 +1856,26 @@
         if (round === 0 || (myAg === round && other.presence.ag === round)) startRound(round + 1, 1 + Math.floor(Math.random() * 1e6), other.peer);
       } else if (other.presence.rd > round && typeof other.presence.sd === 'number'){
         oppPeer = other.peer;
-        beginRound(other.presence.rd, other.presence.sd, other.presence.it === true);
+        beginRound(other.presence.rd, other.presence.sd, other.presence.it === true, other.presence.rc === true);
       }
       return;
     }
     if (phase !== 'play' && phase !== 'count') return;
     const o = all.find(p => p.peer === oppPeer);
     if (!o){
-      if (!oppLeft){ oppLeft = true; oppOver = true; opp.freeze(); evalFinish(); }
+      if (!oppLeft){
+        oppLeft = true; oppOver = true; opp.freeze();
+        if (race){ if (myTime !== null) finishRace(); } else evalFinish();
+      }
       return;
     }
     const pr = o.presence;
     if (pr.rd !== round) return;
     if (pr.atk && pr.atk.n > lastAtk){ lastAtk = pr.atk.n; hitByAttack(pr.atk.k); }
-    if (pr.st === 'p' && typeof pr.s === 'number'){
+    if (race && pr.st === 'f' && typeof pr.t === 'number'){
+      opp.freeze();
+      oppFinished(pr.t);
+    } else if (pr.st === 'p' && typeof pr.s === 'number'){
       opp.hooks.target = { s:pr.s, x:pr.x, y:pr.y, v:pr.v, vx:pr.vx, tl:pr.tl || 0, t:performance.now() };
     } else if (pr.st === 'c' || pr.st === 'o'){
       opp.freeze();
@@ -2022,17 +2112,22 @@
       cpu = makeWorld(false);
       cpu.hooks.getInput = cpuInput;
       cpu.hooks.onAttack = hitByAttack;
-      cpu.hooks.onOver = d => { oppDist = d; oppOver = true; evalFinish(); };
+      cpu.hooks.onOver = d => { if (race) return; oppDist = d; oppOver = true; evalFinish(); };
+      cpu.hooks.onFinish = t => oppFinished(t);
     }
     mode = 'cpu'; online = true; role = 0; opp = cpu; phase = 'count';
+    race = $('rule').value === 'race'; myTime = oppTime = null; clearTimeout(raceTimer);
     myOver = oppOver = oppLeft = false; myDist = oppDist = 0; shownL = shownR = '';
     endJoy();
     $('menu').classList.add('hidden'); hideBanner(); dlg.close();
     const sd = 1 + Math.floor(Math.random() * 1e6);
     resetItemUI();
     const it = $('items').checked;
-    mine.reset(sd, it); cpu.reset(sd, it);
+    const goal = race ? RACE_GOAL : 0;
+    mine.reset(sd, it, goal); cpu.reset(sd, it, goal);
     cpuInput.memo = null;
+    showBanner((race ? `レース ${RACE_GOAL}m・追っ手なし／` : '') + (it ? 'アイテムあり' : 'アイテムなし'));
+    setTimeout(() => { if (/アイテム/.test($('banner').textContent) && phase !== 'done') hideBanner(); }, 2800);
     resize();
     countdown(() => { mine.start(); cpu.start(); phase = 'play'; });
   }
@@ -2041,6 +2136,15 @@
 
   mine.hooks.getInput = input;
   mine.hooks.onCaught = () => { endJoy(); if (mode === 'net') pres({ st:'c' }); };
+  mine.hooks.onFinish = t => {
+    endJoy(); myTime = t; myOver = true;
+    if (mode === 'net') pres({ st:'f', t:r2(t) });
+    if (mode === 'cpu' || oppLeft || oppTime !== null) finishRace();
+    else {
+      showBanner('相手のゴールを待っています…');
+      clearTimeout(raceTimer); raceTimer = setTimeout(finishRace, 1500);
+    }
+  };
   mine.hooks.onOver = d => {
     if (mode === 'solo'){
       $('dist').textContent = `${d} m`;
@@ -2048,6 +2152,7 @@
       dlg.showModal();
       return;
     }
+    if (race) return;
     myDist = d; myOver = true;
     pres({ st:'o', d });
     evalFinish();
@@ -2064,7 +2169,7 @@
 
   // ---------- 共有 ----------
   const shareText = () => (online
-    ? `チーズ対戦 ${lastLabel} あなた${myDist}m／相手${oppDist}m`
+    ? `チーズ${race ? 'レース' : '対戦'} ${lastLabel} あなた${myStr}／相手${oppStr}`
     : `チーズが${mine.dist}m逃げた`) + `\n${location.href.split(/[?#]/)[0]}\n#転がりチーズ`;
   function resultCanvas(){
     renderAll();
@@ -2079,7 +2184,7 @@
     g.font = `800 80px ${getComputedStyle(document.body).fontFamily}`;
     g.textAlign = 'center';
     g.textBaseline = 'middle';
-    g.fillText(online ? `${lastLabel} ${myDist} m` : `${mine.dist} m`, 360, 642);
+    g.fillText(online ? `${lastLabel} ${myStr}` : `${mine.dist} m`, 360, 642);
     return c;
   }
   dlg.shareContent = () => ({ text: shareText(), canvas: resultCanvas() });
