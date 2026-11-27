@@ -116,7 +116,7 @@
   </dialog>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-<script src="https://unpkg.com/peerjs@1.5.3/dist/peerjs.min.js"></script>
+<script src="https://unpkg.com/mqtt@5.15.2/dist/mqtt.min.js"></script>
 <script>
 (() => {
   'use strict';
@@ -1676,92 +1676,86 @@
       return h.toString(16).padStart(8, '0').repeat(5);
     }
   }
-  // ---------- 通信（PeerJS：ブラウザ同士をつなぐ） ----------
-  // 部屋を作った人が 'a'（1P）、あとから入った人が 'b'（2P）
+  // ---------- 通信（中継サーバー経由：MQTT） ----------
+  // 2台を直接つながないので、別の回線どうしでも対戦できる
+  const BROKER = 'wss://broker.emqx.io:8084/mqtt';
   function joinRoom(name){
     return new Promise((resolve, reject) => {
-      if (typeof Peer === 'undefined'){ reject(new Error('通信の部品を読み込めませんでした。ページを再読み込みしてください')); return; }
-      const hostId = 'rolling-cheese-' + name;
+      if (typeof mqtt === 'undefined'){ reject(new Error('通信の部品を読み込めませんでした。ページを再読み込みしてください')); return; }
+      const topic = 'rolling-cheese/v2/' + name;
+      const uid = Math.random().toString(36).slice(2, 10);
       const mineP = {};
-      let peer = null, conn = null, me = 'a', other = null, listener = null;
-      let done = false, lastHeard = 0, beat = 0;
-      const peers = () => {
-        const list = [{ peer:me, kind:'viewer', sameTab:true, presence:{ ...mineP } }];
-        if (other) list.push({ peer:me === 'a' ? 'b' : 'a', kind:'viewer', sameTab:false, presence:other });
-        return list;
-      };
+      const others = new Map();   // uid -> { rank, p, json, heard }
+      let rank = 0, listener = null, done = false, left = false, beat = 0, wait = 0, client;
+      const label = (r, u) => String(r).padStart(6, '0') + u;
+      const peers = () => [
+        { peer:label(rank, uid), kind:'viewer', sameTab:true, presence:{ ...mineP } },
+        ...[...others].map(([u, o]) => ({ peer:label(o.rank, u), kind:'viewer', sameTab:false, presence:o.p })),
+      ];
       const notify = () => { if (listener) listener({ peers:peers() }); };
-      const send = m => { if (conn && conn.open) conn.send(m); };
+      const send = m => client.publish(topic, JSON.stringify({ u:uid, ...m }), { qos:0 });
+      const sendState = () => { if (rank && !left) send({ r:rank, p:mineP }); };
+      const leave = () => {
+        if (left) return;
+        left = true; listener = null; clearInterval(beat); clearTimeout(timer); clearTimeout(wait);
+        removeEventListener('pagehide', leave);
+        if (client.connected) send({ bye:1 });
+        client.end();
+      };
       const room = {
-        peers,
-        leave(){ listener = null; clearInterval(beat); if (peer) peer.destroy(); },
+        peers, leave,
         onPeers(fn){ listener = fn; notify(); },
         presence(patch){
           for (const [k, v] of Object.entries(patch)){ if (v === null) delete mineP[k]; else mineP[k] = v; }
-          send({ p:mineP });
+          sendState();
           return Promise.resolve();
         },
       };
       const fail = text => {
         if (done) return;
-        done = true; clearTimeout(timer);
-        if (peer) peer.destroy();
+        done = true; leave();
         reject(new Error(text));
       };
-      const ok = () => {
-        if (done) return;
-        done = true; clearTimeout(timer);
-        resolve(room);
-      };
-      const timer = setTimeout(() => fail('接続できませんでした。通信環境を確認して、もう一度試してください'), 15000);
-      const drop = c => {
-        if (conn !== c) return;
-        conn = null; other = null; clearInterval(beat);
-        c.close();
-        notify();
-      };
-      const attach = c => {
-        conn = c;
-        c.on('open', () => {
-          lastHeard = Date.now();
-          other = other || {};
-          clearInterval(beat);
-          beat = setInterval(() => {
-            if (Date.now() - lastHeard > 10000){ drop(c); return; }
-            send({ hb:1 });
-          }, 1000);
-          send({ p:mineP });
-          if (me === 'a') notify();
-        });
-        c.on('data', m => {
-          if (conn !== c || !m) return;
-          lastHeard = Date.now();
-          if (m.full){ conn = null; fail('この合言葉の部屋は満員です（2人まで）'); return; }
-          if (m.p){ other = m.p; ok(); notify(); }
-        });
-        c.on('close', () => drop(c));
-        c.on('error', () => drop(c));
-      };
-      const asGuest = () => {
-        me = 'b';
-        peer = new Peer();
-        peer.on('open', () => attach(peer.connect(hostId, { reliable:true })));
-        peer.on('error', () => fail('相手の部屋につながりませんでした。少し待ってから、もう一度試してください'));
-      };
-      peer = new Peer(hostId);
-      peer.on('open', () => {
-        peer.on('connection', c => {
-          if (conn){ c.on('open', () => { c.send({ full:true }); setTimeout(() => c.close(), 500); }); return; }
-          attach(c);
-        });
-        ok();
+      const timer = setTimeout(() => fail('中継サーバーに接続できませんでした。通信環境を確認して、もう一度試してください'), 15000);
+      client = mqtt.connect(BROKER, {
+        clientId:'cheese-' + uid + Date.now().toString(36), clean:true, connectTimeout:10000, reconnectPeriod:2000,
+        will:{ topic, payload:JSON.stringify({ u:uid, bye:1 }), qos:0, retain:false },
       });
-      peer.on('error', e => {
-        if (done) return;
-        if (e.type === 'unavailable-id'){ peer.destroy(); asGuest(); return; }
-        fail('通信サーバーに接続できませんでした。少し待ってから、もう一度試してください');
+      client.on('message', (t, payload) => {
+        if (left || t !== topic) return;
+        let m;
+        try { m = JSON.parse(payload.toString()); } catch (e) { return; }
+        if (!m || typeof m.u !== 'string' || m.u === uid) return;
+        if (m.hello){ sendState(); return; }
+        if (m.bye){ if (others.delete(m.u)) notify(); return; }
+        if (!Number.isInteger(m.r) || !m.p || typeof m.p !== 'object') return;
+        const json = JSON.stringify(m.p), old = others.get(m.u);
+        others.set(m.u, { rank:m.r, p:m.p, json, heard:Date.now() });
+        if (!old || old.json !== json) notify();
       });
-      addEventListener('pagehide', () => peer && peer.destroy());
+      client.on('connect', () => {
+        client.subscribe(topic, { qos:0 }, err => {
+          if (err){ fail('入室できませんでした。もう一度試してください'); return; }
+          if (done) return;
+          clearTimeout(timer);
+          send({ hello:1 });
+          // 先にいる人の返事を待ってから、自分の順番を決める
+          wait = setTimeout(() => {
+            if (others.size >= 2){ fail('この合言葉の部屋は満員です（2人まで）'); return; }
+            rank = 1 + Math.max(0, ...[...others.values()].map(o => o.rank));
+            done = true;
+            sendState();
+            beat = setInterval(() => {
+              let gone = false;
+              for (const [u, o] of others) if (Date.now() - o.heard > 10000){ others.delete(u); gone = true; }
+              sendState();
+              if (gone) notify();
+            }, 1000);
+            resolve(room);
+          }, 2000);
+        });
+      });
+      addEventListener('pagehide', leave);
     });
   }
 
