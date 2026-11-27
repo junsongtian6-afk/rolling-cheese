@@ -1418,7 +1418,7 @@
     renderer.setScissor(x, 0, w, h);
     renderer.render(scene, camera);
   }
-  return { hooks:api, cheese, obstacles, reset, start(){ game = 'playing'; }, freeze, tick, draw, setAspect, render,
+  return { hooks:api, cheese, obstacles, get chasers(){ return chasers.slice(0, activeN); }, reset, start(){ game = 'playing'; }, freeze, tick, draw, setAspect, render,
     get game(){ return game; }, get dist(){ return Math.floor(maxDist); } };
 }
 
@@ -1780,25 +1780,100 @@
   // CPU対戦：右の画面をCPUが操作する（同じ地形・同じ追っ手のルール）
   const hh = n => { let t = Math.imul(n ^ 0x9e3779b9, 0x85ebca6b); t ^= t >>> 13; t = Math.imul(t, 0xc2b2ae35); t ^= t >>> 16; return (t >>> 0) / 4294967296; };
   function cpuInput(){
+    // 走行テストで選んだ設定
+    const P = { brake:0, hard: 100, bush: 30, margin: 0.45, chase: 60, wide: 2.5, gain: 3, lat: 0.75, look: 22, move: 0.15, graze: 1, gw: 0.8, dodge: 0.45, bait: 1, near: 4 };
     const c = cpu.cheese;
-    let near = null;
+    const DS = 1, DX = 0.25, NXC = Math.round(2 * XLIM / DX) + 1, NZ = P.look;
+    const v = Math.max(c.v, 4);
+    const maxMove = Math.max(1, Math.round(VX_MAX * P.lat * DS / v / DX));
+    // 進路の各地点の危険度
+    const cost = Array.from({ length:NZ }, () => new Float64Array(NXC));
     for (const o of cpu.obstacles){
-      const ahead = o.s - c.s;
-      if (ahead < 0.5 || ahead > 9) continue;
-      const half = (o.kind === 'log' ? o.len / 2 : o.r) + 0.7;
-      if (Math.abs(o.x - c.x) > half + 0.3) continue;
-      if (hh(o.id * 17 + 3) > 0.85) continue;   // たまに見落とす
-      if (!near || ahead < near.ahead) near = { o, ahead, half };
+      const bush = o.kind === 'bush';
+      const half = o.kind === 'log' ? o.len / 2 + CHEESE_W : o.r * 0.9 + CHEESE_R * 0.6;
+      const deep = o.kind === 'log' ? o.r + CHEESE_R : o.r * 0.9 + CHEESE_R * 0.6;
+      for (let k = 0; k < NZ; k++){
+        const ds = Math.abs(c.s + (k + 1) * DS - o.s);
+        if (ds > deep + 0.5) continue;
+        for (let i = 0; i < NXC; i++){
+          const gap = Math.abs(-XLIM + i * DX - o.x) - half;
+          if (gap > P.margin) continue;
+          const w = (bush ? P.bush : P.hard) * (gap <= 0 ? 1 : 0.3 * (1 - gap / P.margin)) * (ds <= deep ? 1 : 0.4);
+          cost[k][i] += w;
+        }
+      }
     }
-    let tx = c.x;
-    if (near){
-      const o = near.o;
-      let left = c.x < o.x;
-      if (left && o.x - near.half < -HALF_W + 0.8) left = false;
-      if (!left && o.x + near.half > HALF_W - 0.8) left = true;
-      tx = left ? o.x - near.half : o.x + near.half;
+    // 追っ手が後ろにいるときは、障害物のすぐ横を通って引っかける
+    const tail = cpu.chasers.filter(h => h.state === 'run' && c.s - h.s > 0 && c.s - h.s < 14).length;
+    if (P.graze && tail){
+      for (const o of cpu.obstacles){
+        const half = o.kind === 'log' ? o.len / 2 + CHEESE_W : o.r * 0.9 + CHEESE_R * 0.6;
+        const k = Math.round((o.s - c.s) / DS) - 1;
+        if (k < 0 || k >= NZ) continue;
+        for (let i = 0; i < NXC; i++){
+          const gap = Math.abs(-XLIM + i * DX - o.x) - half;
+          if (gap > 0 && gap < P.gw) cost[k][i] -= P.graze * Math.min(3, tail);
+        }
+      }
     }
-    return { x:clamp((tx - c.x) * 1.2, -1, 1), y:1 };
+    // 追っ手の近くは通らない
+    for (const h of cpu.chasers){
+      if (h.state !== 'run' && h.state !== 'windup') continue;
+      const rel = h.s - c.s;
+      if (rel < -P.near || rel > 12) continue;
+      for (let k = 0; k < Math.min(NZ, 8); k++){
+        if (rel < 0 && k > 3) break;
+        if (rel >= 0 && Math.abs(rel - (k + 1) * DS) > 3) continue;
+        for (let i = 0; i < NXC; i++){
+          const d = Math.abs(-XLIM + i * DX - h.x);
+          if (d < P.wide) cost[k][i] += P.chase * (1 - d / P.wide) * (h.state === 'windup' ? 3 : 1);
+        }
+      }
+    }
+    // 遠い方から順に、危険の合計が最も小さい進路を求める
+    let next = new Float64Array(NXC), first = null;
+    for (let k = NZ - 1; k >= 0; k--){
+      const cur = new Float64Array(NXC), pick = new Int16Array(NXC);
+      const decay = 1 - 0.6 * k / NZ;
+      for (let i = 0; i < NXC; i++){
+        let best = Infinity, bj = i;
+        for (let j = Math.max(0, i - maxMove); j <= Math.min(NXC - 1, i + maxMove); j++){
+          const t = next[j] + Math.abs(j - i) * P.move;
+          if (t < best){ best = t; bj = j; }
+        }
+        cur[i] = cost[k][i] * decay + best; pick[i] = bj;
+      }
+      next = cur;
+      if (k === 0) first = pick;
+    }
+    // いまの位置から届く範囲で、最もよい行き先へ向かう
+    const here = clamp(Math.round((c.x + XLIM) / DX), 0, NXC - 1);
+    let goal = here, best = Infinity;
+    for (let j = Math.max(0, here - maxMove); j <= Math.min(NXC - 1, here + maxMove); j++){
+      const t = next[j] + Math.abs(j - here) * P.move;
+      if (t < best){ best = t; goal = j; }
+    }
+    const aim = first[goal];
+    const tx = -XLIM + aim * DX;
+    let ix = clamp((tx - c.x) * P.gain - c.vx * 0.1, -1, 1);
+    // 飛びつかれる瞬間にかわす
+    if (P.dodge){
+      let urgent = Infinity;
+      for (const h of cpu.chasers){
+        const rel = c.s - h.s;
+        if (rel < -1 || rel > 4.5 || Math.abs(c.x - h.x) > 3) continue;
+        if (h.state === 'windup' && P.bait && rel < urgent){
+          urgent = rel; ix = (c.x > 5 ? -1 : c.x < -5 ? 1 : c.x >= h.x ? 1 : -1) * P.bait;
+        }
+        if (h.state === 'rag' && h.canCatch && h.t < P.dodge && rel < urgent){
+          const k = 2 * 3, land = h.p[k] + (h.p[k] - h.q[k]) / STEP * Math.max(0, DIVE_T - h.t);
+          urgent = rel; ix = c.x >= land ? 1 : -1;
+          if (c.x > XLIM - 1.2) ix = -1;
+          if (c.x < -XLIM + 1.2) ix = 1;
+        }
+      }
+    }
+    return { x:ix, y:P.brake && best > P.brake ? -0.3 : 1 };
   }
   function startCpu(){
     leaveRoom(); $('back').classList.remove('hidden');
