@@ -74,6 +74,13 @@
   #msg{min-height:1.5em;color:var(--result-accent)}
   #back{position:absolute;z-index:6;left:calc(env(safe-area-inset-left,0px) + 12px);bottom:calc(env(safe-area-inset-bottom,0px) + 12px);
     min-height:44px;padding:0 14px;border:2px solid #fff;border-radius:12px;background:rgba(0,0,0,.5);color:#fff;font:inherit;font-size:14px;font-weight:700;cursor:pointer}
+  #menu label{display:flex;align-items:center;justify-content:center;gap:10px;min-height:44px;font-size:16px;font-weight:700;cursor:pointer}
+  #menu #items{width:24px;min-height:24px;height:24px;margin:0;accent-color:var(--result-accent)}
+  #item{position:absolute;z-index:6;right:calc(env(safe-area-inset-right,0px) + 14px);bottom:calc(env(safe-area-inset-bottom,0px) + 70px);
+    width:92px;height:92px;border-radius:50%;border:4px solid #fff;background:var(--result-accent);color:var(--result-accent-fg);
+    font:inherit;font-size:15px;font-weight:800;line-height:1.3;white-space:pre-line;cursor:pointer;touch-action:none}
+  #fx{position:absolute;z-index:4;top:calc(env(safe-area-inset-top,0px) + 52px);left:0;width:100%;text-align:center;color:var(--result-accent);
+    font-size:18px;font-weight:800;white-space:pre-line;text-shadow:0 1px 6px rgba(0,0,0,.9);pointer-events:none}
   .toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 24px);transform:translateX(-50%);
     background:rgba(0,0,0,.8);color:#fff;padding:10px 16px;border-radius:999px;font-size:14px;z-index:99;pointer-events:none}
 </style>
@@ -87,12 +94,14 @@
     <h1>転がりチーズ</h1>
     <p>同じ合言葉を入れた2人が、左右の画面（左が1P・右が2P）で逃げた距離を競います。</p>
     <input id="pw" type="text" maxlength="32" placeholder="合言葉（パスワード）" autocomplete="off" autocapitalize="off">
+    <label><input id="items" type="checkbox" checked>アイテムあり（対戦用）</label>
     <button id="join" type="button" class="primary">入室して対戦</button>
     <button id="cpu" type="button" class="primary">CPUと対戦</button>
     <button id="solo" type="button">ひとりで練習</button>
     <p id="msg"></p>
   </div>
   <button id="back" type="button" class="hidden">メニューへ</button>
+  <div id="fx" class="hidden" aria-live="polite"></div><button id="item" type="button" class="hidden"></button>
   <div id="joy" class="hidden" aria-hidden="true"><div id="knob"></div></div>
   <dialog id="result" class="result" data-best="high" data-best-key="runawayCheese.best">
     <p class="result-value" id="dist" aria-live="polite"></p>
@@ -110,6 +119,8 @@
       <p>画面のどこかに指を置くとジョイスティックが出ます。左右に倒すとチーズが左右に動き、上に倒すと加速、下に倒すとブレーキがかかります。PC では矢印キーか WASD キーで同じように操作できます。</p>
       <h2>コツ</h2>
       <p>岩や丸太、干し草に当たるとチーズははね返って遅くなりますが、追っ手もつまずいて転ぶことがあります。茂みはチーズも追っ手も遅くします。チーズが高くはねている間はつかまれません。加速だけでは追っ手を振り切れないので、障害物をうまく使いましょう。</p>
+      <h2>アイテム（対戦のみ）</h2>
+      <p>金色の箱を取ると、アイテムを1つ持てます。右下の丸いボタン（PC はスペースキー）で使います。ダッシュ：4秒間速くなる。ネバネバ：相手が3秒間遅くなる。めまい：相手の左右の操作が3秒間反対になる。アイテムのオン・オフはメニューで選びます。オンライン対戦では1Pの設定が使われます。</p>
       <h2>対戦</h2>
       <p>同じ合言葉で入室した2人が同時にスタートします。左が1P、右が2Pの画面です。2人とも捕まったら、遠くまで逃げた方の勝ちです。</p>
     </div>
@@ -1088,7 +1099,8 @@
     }
     if (game === 'playing'){
       const k = c.grounded ? 1 : AIR_CONTROL;
-      const { x:ix, y:iy } = api.getInput();
+      const inp = api.getInput();
+      const ix = fx.rev > 0 ? -inp.x : inp.x, iy = inp.y;
       c.vx += clamp(ix * VX_MAX - c.vx, -LAT_ACC * k * dt, LAT_ACC * k * dt);
       if (iy > 0) c.v += iy * PUSH_ACC * k * dt;
       else if (iy < 0) c.v = Math.max(Math.min(c.v, 0), c.v + iy * BRAKE_ACC * k * dt);
@@ -1097,6 +1109,8 @@
         c.v -= TURN_COST * Math.abs(c.vx) * dt;
       }
       c.v = Math.max(-3, c.v + (G_ALONG - DRAG * c.v * Math.abs(c.v)) * dt);
+      if (fx.dash > 0 && c.v < 14) c.v += 9 * dt;
+      if (fx.slow > 0 && c.v > 5.5) c.v = Math.max(5.5, c.v - 9 * dt);
       if (cheeseHeight() < 0.5 && inBush(c.x, c.s)) c.v = Math.max(Math.min(c.v, 0), c.v - BUSH_DRAG * dt);
     }
     c.s += c.v * dt;
@@ -1266,6 +1280,7 @@
 
   function step(dt){
     updateObstacles();
+    updateItems();
     if (remote) remoteCheese(dt); else updateCheese(dt);
     if (game === 'playing'){
       const n = Math.min(CH_MAX, CH_START + Math.floor(cheese.s / CH_ADD_EVERY));
@@ -1279,6 +1294,7 @@
     separate();
     if (cheese.held) updateCheese(dt);
     recordTrail();
+    if (game === 'playing') pickItems(dt);
     S0 = cheese.s;
     if (game === 'playing') maxDist = Math.max(maxDist, S0);
   }
@@ -1330,6 +1346,7 @@
     updateChunks();
     updateFence();
     drawObstacles();
+    drawItems();
 
     rel(cheeseGroup.position, cheese.s, cheese.x, cheese.y);
     if (!cheese.held){
@@ -1366,10 +1383,62 @@
   }
 
 
+  // ---------- アイテム ----------
+  const FX_TIME = { dash:4, slow:3, rev:3 };
+  const ITEM_FIRST = 35, ITEM_GAP = 30;
+  const boxGeo = new THREE.BoxGeometry(0.55, 0.55, 0.55);
+  const boxMat = new THREE.MeshStandardMaterial({ color:lin('#ffd23f'), emissive:lin('#a06a00'), roughness:0.35 });
+  const boxes = [], boxPool = [];
+  const fx = { dash:0, slow:0, rev:0 };
+  let itemsOn = false, itemNext = 0, held = null;
+  function resetItems(on){
+    for (const b of boxes){ b.mesh.visible = false; boxPool.push(b.mesh); }
+    boxes.length = 0; itemNext = 0; held = null; itemsOn = !!on;
+    fx.dash = fx.slow = fx.rev = 0;
+  }
+  // 箱の位置は地形の種で決まるので、2人とも同じ場所に出る
+  function updateItems(){
+    if (!itemsOn) return;
+    while (ITEM_FIRST + itemNext * ITEM_GAP < S0 + OB_AHEAD){
+      const rnd = rand(obSeed * 31337 + itemNext * 101);
+      const s = ITEM_FIRST + itemNext++ * ITEM_GAP + rnd() * 8;
+      const x = (rnd() * 2 - 1) * (HALF_W - 1.2);
+      const mesh = boxPool.pop() || new THREE.Mesh(boxGeo, boxMat);
+      mesh.castShadow = true; mesh.visible = true; scene.add(mesh);
+      boxes.push({ s, x, mesh });
+    }
+  }
+  function removeBox(i){ boxes[i].mesh.visible = false; boxPool.push(boxes[i].mesh); boxes.splice(i, 1); }
+  function pickItems(dt){
+    for (const k in fx) fx[k] = Math.max(0, fx[k] - dt);
+    for (let i = boxes.length - 1; i >= 0; i--){
+      const b = boxes[i];
+      if (Math.abs(b.s - cheese.s) < 0.8 && Math.abs(b.x - cheese.x) < 0.8 && cheeseHeight() < 1.2){
+        if (!remote && !held){ const u = Math.random(); held = u < 0.4 ? 'dash' : u < 0.7 ? 'slow' : 'rev'; }
+        removeBox(i);
+      } else if (b.s < S0 - OB_BEHIND) removeBox(i);
+    }
+  }
+  function drawItems(){
+    for (const b of boxes){
+      rel(b.mesh.position, b.s, b.x, ground(b.x, b.s) + 0.55);
+      b.mesh.rotation.set(0.5, performance.now() / 400, 0.3);
+    }
+  }
+  function useItem(){
+    if (game !== 'playing' || !held) return;
+    const k = held;
+    held = null;
+    if (k === 'dash') fx.dash = FX_TIME.dash;
+    else api.onAttack(k);
+  }
+  function applyEffect(k){ if (game === 'playing' && (k === 'slow' || k === 'rev')) fx[k] = FX_TIME[k]; }
+
   // ---------- 外から使う口 ----------
-  const api = { getInput:() => ({ x:0, y:0 }), onCaught(){}, onOver(){}, target:null };
+  const api = { getInput:() => ({ x:0, y:0 }), onCaught(){}, onOver(){}, onAttack(){}, target:null };
   let acc = 0;
-  function reset(seed){
+  function reset(seed, withItems){
+    resetItems(withItems);
     seedNext = seed;
     Object.assign(cheese, { s:0, x:0, y:ground(0, 0) + CHEESE_R, v:0, vx:0, vy:0, rot:0, tilt:0, tiltV:0, grounded:true, held:null, hand:0, seen:false });
     S0 = 0; maxDist = 0; camX = 0; zoom = 0; trail.length = 0; trailK = 0; overT = 0; acc = 0; shownDist = -1;
@@ -1418,7 +1487,7 @@
     renderer.setScissor(x, 0, w, h);
     renderer.render(scene, camera);
   }
-  return { hooks:api, cheese, obstacles, get chasers(){ return chasers.slice(0, activeN); }, reset, start(){ game = 'playing'; }, freeze, tick, draw, setAspect, render,
+  return { hooks:api, cheese, obstacles, get chasers(){ return chasers.slice(0, activeN); }, items:boxes, fx, useItem, applyEffect, get item(){ return held; }, reset, start(){ game = 'playing'; }, freeze, tick, draw, setAspect, render,
     get game(){ return game; }, get dist(){ return Math.floor(maxDist); } };
 }
 
@@ -1581,6 +1650,59 @@
   $('back').addEventListener('click', backToMenu);
   $('toMenu').addEventListener('click', backToMenu);
 
+  // ---------- アイテムの操作と表示 ----------
+  const ITEM_NAME = { dash:'ダッシュ', slow:'ネバネバ', rev:'めまい' };
+  let atkN = 0, lastAtk = 0, note = '', noteUntil = 0, cpuHold = 0, shownFx = '', shownItem = '';
+  const say = t => { note = t; noteUntil = performance.now() + 1800; };
+  function useMine(){
+    const k = mine.item;
+    if (!k || mine.game !== 'playing') return;
+    mine.useItem();
+    say(k === 'dash' ? 'ダッシュ！' : `相手に「${ITEM_NAME[k]}」を使った！`);
+  }
+  mine.hooks.onAttack = k => {
+    if (mode === 'cpu') cpu.applyEffect(k);
+    else if (mode === 'net') pres({ atk:{ n:++atkN, k } });
+  };
+  function hitByAttack(k){
+    if (mine.game !== 'playing' || !(k === 'slow' || k === 'rev')) return;
+    mine.applyEffect(k);
+    say(`相手の「${ITEM_NAME[k]}」！`);
+  }
+  function resetItemUI(){ atkN = lastAtk = cpuHold = 0; note = ''; noteUntil = 0; }
+  function updateItemUI(now, dt){
+    // CPU はアイテムを取ってから少し待って使う
+    if (mode === 'cpu' && cpu.item && cpu.game === 'playing'){
+      cpuHold += dt;
+      if (cpuHold > 1.2){ cpu.useItem(); cpuHold = 0; }
+    } else cpuHold = 0;
+    const playing = online && mine.game === 'playing';
+    const k = playing ? mine.item : null;
+    const label = k ? `${ITEM_NAME[k]}\n使う` : '';
+    if (label !== shownItem){ shownItem = label; $('item').textContent = label; $('item').classList.toggle('hidden', !label); }
+    const lines = [];
+    if (playing){
+      if (now < noteUntil) lines.push(note);
+      if (mine.fx.dash > 0) lines.push(`ダッシュ中 ${Math.ceil(mine.fx.dash)}`);
+      if (mine.fx.slow > 0) lines.push(`ネバネバ ${Math.ceil(mine.fx.slow)}`);
+      if (mine.fx.rev > 0) lines.push(`めまい（左右が反対） ${Math.ceil(mine.fx.rev)}`);
+    }
+    const t = lines.join('\n');
+    if (t !== shownFx){
+      shownFx = t;
+      const el = $('fx');
+      el.textContent = t; el.classList.toggle('hidden', !t);
+      el.style.width = online ? '50%' : '100%';
+      el.style.left = online && role === 1 ? '50%' : '0';
+    }
+  }
+  $('item').addEventListener('pointerdown', e => { e.preventDefault(); useMine(); });
+  window.addEventListener('keydown', e => {
+    if (e.code !== 'Space' || dlg.open || mine.game !== 'playing' || !online) return;
+    e.preventDefault();
+    if (!e.repeat) useMine();
+  });
+
   // ひとりで練習
   function startSolo(){
     leaveRoom(); clearInterval(cdTimer); $('count').classList.add('hidden'); $('back').classList.remove('hidden');
@@ -1593,21 +1715,25 @@
   }
 
   // 対戦：1Pが開始を決め、2Pは1Pの合図（回数と地形の種）を見て始める
-  function beginRound(rd, sd){
+  function beginRound(rd, sd, it){
+    resetItemUI();
     $('back').classList.remove('hidden');
     round = rd; online = true; mode = 'net'; opp = oppNet; phase = 'count';
     myOver = oppOver = oppLeft = false; myDist = oppDist = 0; myAg = 0; shownL = shownR = '';
     endJoy();
     $('menu').classList.add('hidden'); hideBanner(); dlg.close();
-    mine.reset(sd); opp.reset(sd);
+    mine.reset(sd, it); opp.reset(sd, it);
+    showBanner(it ? 'アイテムあり' : 'アイテムなし');
+    setTimeout(() => { if ($('banner').textContent.startsWith('アイテム')) hideBanner(); }, 2800);
     resize();
-    pres({ rd, st:'p', d:0, ag:null, s:null });
+    pres({ rd, st:'p', d:0, ag:null, s:null, atk:null });
     countdown(() => { mine.start(); opp.start(); phase = 'play'; });
   }
   function startRound(rd, sd, otherPeer){
     oppPeer = otherPeer;
-    pres({ rd, sd });
-    beginRound(rd, sd);
+    const it = $('items').checked;
+    pres({ rd, sd, it });
+    beginRound(rd, sd, it);
   }
 
   function sendState(now){
@@ -1646,7 +1772,7 @@
         if (round === 0 || (myAg === round && other.presence.ag === round)) startRound(round + 1, 1 + Math.floor(Math.random() * 1e6), other.peer);
       } else if (other.presence.rd > round && typeof other.presence.sd === 'number'){
         oppPeer = other.peer;
-        beginRound(other.presence.rd, other.presence.sd);
+        beginRound(other.presence.rd, other.presence.sd, other.presence.it === true);
       }
       return;
     }
@@ -1658,6 +1784,7 @@
     }
     const pr = o.presence;
     if (pr.rd !== round) return;
+    if (pr.atk && pr.atk.n > lastAtk){ lastAtk = pr.atk.n; hitByAttack(pr.atk.k); }
     if (pr.st === 'p' && typeof pr.s === 'number'){
       opp.hooks.target = { s:pr.s, x:pr.x, y:pr.y, v:pr.v, vx:pr.vx, tl:pr.tl || 0, t:performance.now() };
     } else if (pr.st === 'c' || pr.st === 'o'){
@@ -1820,6 +1947,14 @@
         }
       }
     }
+    // 何も持っていなければ、アイテムの箱を取りに行く
+    if (!cpu.item){
+      for (const b of cpu.items){
+        const k = Math.round((b.s - c.s) / DS) - 1;
+        if (k < 0 || k >= NZ) continue;
+        for (let i = 0; i < NXC; i++) if (Math.abs(-XLIM + i * DX - b.x) < 0.5) cost[k][i] -= 8;
+      }
+    }
     // 追っ手の近くは通らない
     for (const h of cpu.chasers){
       if (h.state !== 'run' && h.state !== 'windup') continue;
@@ -1886,6 +2021,7 @@
     if (!cpu){
       cpu = makeWorld(false);
       cpu.hooks.getInput = cpuInput;
+      cpu.hooks.onAttack = hitByAttack;
       cpu.hooks.onOver = d => { oppDist = d; oppOver = true; evalFinish(); };
     }
     mode = 'cpu'; online = true; role = 0; opp = cpu; phase = 'count';
@@ -1893,7 +2029,9 @@
     endJoy();
     $('menu').classList.add('hidden'); hideBanner(); dlg.close();
     const sd = 1 + Math.floor(Math.random() * 1e6);
-    mine.reset(sd); cpu.reset(sd);
+    resetItemUI();
+    const it = $('items').checked;
+    mine.reset(sd, it); cpu.reset(sd, it);
     cpuInput.memo = null;
     resize();
     countdown(() => { mine.start(); cpu.start(); phase = 'play'; });
@@ -1958,6 +2096,7 @@
     mine.draw(dt);
     if (online) opp.draw(dt);
     updateHud();
+    updateItemUI(now, dt);
     renderAll();
     requestAnimationFrame(loop);
   }
